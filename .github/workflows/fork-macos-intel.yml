@@ -1,0 +1,22 @@
+# Fork only, never part of a pull request: the job of macos.yml on an Intel macOS runner, because
+# the Apple silicon runners found no free capacity for this fork.
+name: macOS Intel (fork only)
+
+on:
+  push:
+    branches: ["ci/macos-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["macos-15-intel"]'
+      craft-fonts-ref: ""
+      tools: ""
+      targets: ""
+      command: |
+        cargo clippy -p artcraft-launcher-native -p artcraft-launcher-ui-egui --all-targets --locked -- -D warnings
+        cargo test -p artcraft-launcher-native -p artcraft-launcher-ui-egui --locked
