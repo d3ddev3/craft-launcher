@@ -1,5 +1,6 @@
 # Fork only, never part of a pull request: the job of macos.yml on an Intel macOS runner, because
-# the Apple silicon runners found no free capacity for this fork.
+# the Apple silicon runners found no free capacity for this fork. The tests run with --no-fail-fast
+# on every OS, so a test that fails on storytold/main too does not hide the later test binaries.
 name: macOS Intel (fork only)
 
 on:
@@ -19,4 +20,20 @@ jobs:
       targets: ""
       command: |
         cargo clippy -p artcraft-launcher-native -p artcraft-launcher-ui-egui --all-targets --locked -- -D warnings
-        cargo test -p artcraft-launcher-native -p artcraft-launcher-ui-egui --locked
+        cargo test -p artcraft-launcher-native -p artcraft-launcher-ui-egui --locked --no-fail-fast
+
+  all-tests:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04","windows-latest"]'
+      craft-fonts-ref: ""
+      tools: ""
+      packages: libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      command: |
+        cargo test --workspace --locked --no-fail-fast
+      windows-command: |
+        fixture_directory="$(cygpath -aw "$RUNNER_TEMP/craft-launcher-signed-fixture")"
+        export CRAFT_NIGHTLY_SIGNED_FIXTURE="$fixture_directory\pwsh.exe"
+        export CRAFT_NIGHTLY_SIGNED_FIXTURE_REQUIRED=1
+        pwsh -NoLogo -NoProfile -NonInteractive -File packaging/windows/prepare-signed-test-fixture.ps1 -Destination "$fixture_directory"
+        cargo test --workspace --locked --no-fail-fast
