@@ -3,10 +3,10 @@
 
 use artcraft_launcher_core::mcp_config::{McpConfigFormat, mcp_config};
 use artcraft_launcher_core::protocol::{Command, McpClientState};
-use artcraft_launcher_core::{IconStyle, Os, PackageKind};
+use artcraft_launcher_core::{IconStyle, Os, PackageKind, icons};
 use egui::{RichText, Ui, vec2};
 
-use crate::app::{Host, LauncherUi};
+use crate::app::{FocusTarget, Host, LauncherUi};
 use crate::i18n::fmt;
 use crate::settings::{CheckEvery, Settings};
 use crate::sheet;
@@ -19,6 +19,7 @@ pub(crate) enum Category {
     General,
     Updates,
     Appearance,
+    IconPacks,
     Storage,
     Agents,
     Fonts,
@@ -32,6 +33,7 @@ impl Category {
             Self::General => tl!("General"),
             Self::Updates => tl!("Updates"),
             Self::Appearance => tl!("Appearance"),
+            Self::IconPacks => tl!("Icon packs"),
             Self::Storage => tl!("Storage"),
             Self::Agents => tl!("AI agents"),
             Self::Fonts => tl!("Fonts"),
@@ -186,7 +188,7 @@ impl LauncherUi {
             ui.vertical(|ui| {
                 ui.set_width(sidebar);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for section in [General, Updates, Appearance, Storage, Agents, Fonts, Extensions, Advanced] {
+                for section in [General, Updates, Appearance, IconPacks, Storage, Agents, Fonts, Extensions, Advanced] {
                     if (section == Agents && !self.mcp_agents.flag_on)
                         || (matches!(section, Storage | Agents | Fonts | Advanced) && !self.caps.manage_apps)
                     {
@@ -218,6 +220,10 @@ impl LauncherUi {
                         ui.painter().hline(response.rect.x_range(), response.rect.bottom() - 1.0, egui::Stroke::new(2.0, t.accent));
                     }
                     if response.clicked() {
+                        // Another category answers an open removal question with Keep.
+                        if section != self.settings_category {
+                            self.icon_removal_ask = None;
+                        }
                         self.settings_category = section;
                     }
                 }
@@ -237,11 +243,11 @@ impl LauncherUi {
                         Updates => self.settings_updates(ui),
                         Appearance => {
                             self.settings_appearance(ui);
-                            self.settings_icon_styles(ui);
                             if self.caps.manage_apps {
                                 self.settings_app_icons(ui, host);
                             }
                         }
+                        IconPacks => self.settings_icon_styles(ui),
                         Storage => self.settings_install(ui, host),
                         Agents => self.settings_agents(ui),
                         Fonts => {
@@ -357,7 +363,7 @@ impl LauncherUi {
 
     fn settings_contents(&mut self, ui: &mut Ui, host: &mut dyn Host, wide: bool) {
         // The right column holds install, fonts and background settings, which need app
-        // management, and App icons. Without app management (the web build) only App icons would
+        // management, and Icon packs. Without app management (the web build) only Icon packs would
         // be left there, so one column is drawn.
         let wide = wide && self.caps.manage_apps;
         // The columns are drawn from two closures that both need `self` and `host`: the pieces
@@ -388,7 +394,8 @@ impl LauncherUi {
                 #[cfg(not(target_arch = "wasm32"))]
                 this.settings_fonts(ui);
                 this.settings_background(ui, &mut **host);
-                // Here rather than under Appearance: the left column is already the longer one.
+                // Here rather than under Appearance: the left column is already the longer one. The sidebar
+                // layout has its own Icon packs category.
                 this.settings_icon_styles(ui);
                 this.settings_community(ui);
             },
@@ -821,7 +828,7 @@ impl LauncherUi {
             })
             .collect();
         let styles: Vec<(IconStyle, Cell)> = labels.iter().map(|(style, label)| (style.clone(), Cell { label, tip: label, count: None })).collect();
-        sheet::panel(ui, tl!("App icons"), |ui| {
+        sheet::panel(ui, tl!("Icon packs"), |ui| {
             // Rows of whole cells: with up to 32 imported packs one row would pass the panel.
             let room = ui.available_width();
             for row in widgets::cell_rows(room, &styles.iter().map(|(_, cell)| widgets::cell_width(ui, cell)).collect::<Vec<_>>()) {
@@ -829,6 +836,7 @@ impl LauncherUi {
                     widgets::cells(ui, &mut icon_choice, &styles[row]);
                 });
             }
+            self.settings_pack_actions(ui, &icon_choice);
             if self.settings.has_icon_overrides() {
                 ui.add_space(6.0);
                 if widgets::button(ui, tl!("Use for every app"), Kind::Secondary, 0.0).clicked() {
@@ -839,9 +847,7 @@ impl LauncherUi {
             if self.caps.import_icon_packs {
                 ui.add_space(6.0);
                 let import = widgets::button(ui, tl!("Import icon pack…"), Kind::Secondary, 0.0);
-                if self.focus_return.take_if(|target| *target == crate::app::FocusTarget::ImportButton).is_some() {
-                    import.request_focus();
-                }
+                self.take_focus(ui, &import, FocusTarget::Import);
                 if import.clicked() {
                     self.icon_import.open();
                     self.dialog = Some(crate::app::Dialog::IconPackImport);
@@ -849,6 +855,87 @@ impl LauncherUi {
             }
         });
         self.settings.icon_style = icon_choice;
+    }
+
+    /// "Edit…" and "Remove…" for the chosen style while it is an imported pack, or the question
+    /// that comes before a removal: "Keep pack" (focused first) or "Remove pack"; Escape means
+    /// Keep and does not close Settings. Both buttons wait while a removal of the pack is on its
+    /// way.
+    fn settings_pack_actions(&mut self, ui: &mut Ui, style: &IconStyle) {
+        let pack = match style {
+            IconStyle::Pack(id) if self.caps.import_icon_packs && icons::pack(id).is_some_and(|p| p.is_imported()) => Some(&**id),
+            _ => None,
+        };
+        let Some(pack) = pack else {
+            // No such buttons now: a focus that was meant for them has nowhere to go.
+            if matches!(self.focus_return, Some(FocusTarget::Edit | FocusTarget::Remove | FocusTarget::Keep)) {
+                self.focus_return = None;
+            }
+            self.icon_removal_ask = None;
+            return;
+        };
+        let removing = self.pack_removals.iter().any(|(_, sent)| sent == pack);
+        if removing || self.icon_removal_ask.as_ref().is_some_and(|ask| ask != pack) {
+            self.icon_removal_ask = None;
+        }
+        ui.add_space(6.0);
+        if self.icon_removal_ask.is_some() {
+            let t = Tokens::get(ui.ctx());
+            let name = icons::label(pack).map(std::borrow::Cow::into_owned).unwrap_or_default();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(fmt(tl!("Remove {name}? Apps that use it go back to the default icon."), &[("name", &name)])).color(t.ink),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let keep = widgets::button(ui, tl!("Keep pack"), Kind::Secondary, 110.0);
+                // The question just opened: its safe answer takes focus.
+                self.take_focus(ui, &keep, FocusTarget::Keep);
+                let remove = widgets::button(ui, tl!("Remove pack"), Kind::Danger, 110.0);
+                // Escape answers Keep; the question, not Settings, takes it.
+                let escaped = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                if keep.clicked() || escaped {
+                    self.icon_removal_ask = None;
+                    self.focus_return = Some(FocusTarget::Remove);
+                }
+                if remove.clicked() {
+                    let request = self.icon_import.next_request();
+                    self.pack_removals.push((request, pack.to_string()));
+                    self.act_command(Command::RemoveIconPack { request, pack: pack.to_string() });
+                    self.icon_removal_ask = None;
+                    self.focus_return = Some(FocusTarget::Import);
+                }
+            });
+            return;
+        }
+        ui.horizontal(|ui| {
+            let edit = ui.add_enabled_ui(!removing, |ui| widgets::button(ui, tl!("Edit…"), Kind::Secondary, 0.0)).inner;
+            self.take_focus(ui, &edit, FocusTarget::Edit);
+            if edit.clicked() {
+                self.icon_import.open_edit(pack.to_string());
+                self.dialog = Some(crate::app::Dialog::IconPackImport);
+            }
+            let remove = ui.add_enabled_ui(!removing, |ui| widgets::button(ui, tl!("Remove…"), Kind::Secondary, 0.0)).inner;
+            self.take_focus(ui, &remove, FocusTarget::Remove);
+            if remove.clicked() {
+                self.icon_removal_ask = Some(pack.to_string());
+                // Next frame the question is there and Keep takes focus.
+                self.focus_return = Some(FocusTarget::Keep);
+            }
+        });
+    }
+
+    /// Gives `button` the focus that waits for `target`. Never in the frame of a click: egui gives
+    /// focus up to the clicked spot then, and "Remove pack" hands focus on in the frame it is
+    /// clicked. The focus waits for the next frame instead.
+    fn take_focus(&mut self, ui: &Ui, button: &egui::Response, target: FocusTarget) {
+        if self.focus_return != Some(target) || ui.input(|i| i.pointer.any_click()) {
+            return;
+        }
+        self.focus_return = None;
+        button.request_focus();
     }
 
     /// AI agents: one switch that lets MCP clients reach every installed Craft app through the
