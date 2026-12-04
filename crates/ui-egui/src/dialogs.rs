@@ -303,9 +303,6 @@ impl LauncherUi {
                 false
             }
             crate::icon_import::Act::Send(command) => {
-                if let Command::RemoveIconPack { request, pack } = &command {
-                    self.pack_removals.push((*request, pack.clone()));
-                }
                 self.act_command(command);
                 false
             }
@@ -317,6 +314,10 @@ impl LauncherUi {
     pub(crate) fn close_dialog(&mut self, dialog: &Dialog) {
         let parent = dialog.parent();
         self.focus_return = parent.as_ref().and_then(|(_, focus)| *focus);
+        // A window opened by "Edit…" gives focus back to that button, not to "Import icon pack…".
+        if *dialog == Dialog::IconPackImport && self.icon_import.is_edit() {
+            self.focus_return = Some(crate::app::FocusTarget::Edit);
+        }
         self.dialog = parent.map(|(parent, _)| parent);
     }
 
