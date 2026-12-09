@@ -138,9 +138,19 @@ fn harness_in_settings(settings: Settings) -> (H, Sent, Told) {
             None,
         );
     h.run_steps(6);
+    open_icon_packs(&mut h);
+    (h, sent, told)
+}
+
+/// Opens Settings and its Icon packs category: Settings is a page with a navigation rail.
+fn open_icon_packs(h: &mut H) {
     h.get_by_label("Settings").click();
     h.run_steps(4);
-    (h, sent, told)
+    h.get_all_by_role_and_label(Role::Button, "Icon packs")
+        .find(|node| node.rect().top() > 62.0)
+        .expect("the Icon packs category in the navigation rail")
+        .click();
+    h.run_steps(4);
 }
 
 /// Opens the import window from Settings.
@@ -216,12 +226,10 @@ fn edit_and_remove_show_only_for_a_chosen_imported_pack() {
 }
 
 #[test]
-fn edit_and_remove_show_in_the_sidebar_layout_too() {
+fn edit_and_remove_show_in_a_wide_window_too() {
     let _turn = serial();
     let (mut h, _sent, _told) = harness_neon();
     h.set_size(egui::vec2(1300.0, 1200.0));
-    h.run_steps(4);
-    h.get_by_label("Icon packs").click();
     h.run_steps(4);
     h.get_by_label("Edit…");
     h.get_by_label("Remove…");
@@ -700,6 +708,35 @@ fn a_tile_scrolled_out_of_view_takes_no_drop() {
     assert!(h.query_by_label("Chosen: art.png").is_none(), "the hidden tile took the file");
 }
 
+/// 500 pictures that fit no app list their names in the footer. The list is bounded, so Import
+/// and Cancel stay inside the window.
+#[test]
+fn a_long_list_of_unmatched_files_leaves_import_and_cancel_in_reach() {
+    let _turn = serial();
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("never read".into())
+        }
+    }
+    let (mut h, _sent, _told) = harness_with(Settings { notify: false, ..Default::default() });
+    h.set_size(egui::vec2(1180.0, 640.0));
+    h.run_steps(4);
+    for n in 0..500 {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(std::path::PathBuf::from(format!("C:/x/unknown-picture-{n}.png")))));
+    }
+    h.run_steps(6);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 640.0));
+    for name in ["Import", "Cancel"] {
+        let rect = h.get_by_role_and_label(Role::Button, name).rect();
+        assert!(screen.contains_rect(rect), "{name} is at {rect:?}, outside the window {screen:?}");
+    }
+}
+
 #[test]
 fn a_reopened_window_starts_at_the_top() {
     let _turn = serial();
@@ -796,8 +833,7 @@ mod real_backend {
 
         let mut h = rig(&root);
         h.run_steps(6);
-        h.get_by_label("Settings").click();
-        h.run_steps(4);
+        open_icon_packs(&mut h);
         h.get_by_label("Import icon pack…").scroll_to_me();
         h.run_steps(3);
         h.get_by_label("Import icon pack…").click();
@@ -831,15 +867,20 @@ fn long_packs() {
 }
 
 /// Every pack cell of the Icon packs panel lies between the panel's left edge (its Import button)
-/// and the dialog's right edge (the Done button), which is where the right column ends.
+/// and the right edge of the page's centre column, which is where the context card begins.
 fn assert_cells_inside_the_panel(h: &mut H, screen_width: f32) {
     h.get_by_label("Import icon pack…").scroll_to_me();
     h.run_steps(4);
     let left = h.get_by_label("Import icon pack…").rect().min.x;
-    let right = h.get_by_role_and_label(Role::Button, "Done").rect().max.x;
+    // The panel ends where the context card beside it begins (its heading sits 20 px inside the
+    // card). A window too narrow for that card stacks it under the panel (its heading is then not
+    // right of the panel), and the window's edge ends the panel; in the wide window the card must
+    // be there, or this check would only compare with the window.
+    let card = h.query_all_by_label("ArtCraft Launcher").map(|n| n.rect().min.x - 20.0).find(|edge| *edge > left);
+    assert!(card.is_some() || screen_width < 640.0, "the context card beside the panel is missing at {screen_width}");
+    let right = card.unwrap_or(screen_width);
     let cells: Vec<_> =
         h.query_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Pack "))).map(|n| n.rect()).collect();
-    assert!(right <= screen_width, "the dialog grew past the window: its Done button ends at {right} of {screen_width}");
     assert_eq!(cells.len(), 32, "every pack has a cell");
     for cell in cells {
         assert!(cell.min.x >= left - 0.5 && cell.max.x <= right + 0.5, "the cell {cell:?} leaves the panel [{left}, {right}]");
